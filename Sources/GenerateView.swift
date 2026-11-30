@@ -1,4 +1,5 @@
 import SwiftUI
+import Photos
 
 struct GenerateView: View {
     @EnvironmentObject private var state: AppState

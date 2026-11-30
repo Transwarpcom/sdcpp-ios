@@ -10,8 +10,12 @@ struct HistoryView: View {
         NavigationStack {
             Group {
                 if state.history.isEmpty {
-                    ContentUnavailableView("还没有生成记录", systemImage: "photo.on.rectangle",
-                                           description: Text("生成一张图后会出现在这里，存在本机。"))
+                    VStack(spacing: 10) {
+                        Image(systemName: "photo.on.rectangle").font(.largeTitle).foregroundStyle(.secondary)
+                        Text("还没有生成记录").font(.headline)
+                        Text("生成一张图后会出现在这里，存在本机。").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 8) {
