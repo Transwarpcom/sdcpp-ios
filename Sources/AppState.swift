@@ -296,7 +296,7 @@ final class AppState: ObservableObject {
     }
 
     func loadDGLSource(_ name: String) async {
-        do { dglSource = try await api.dglScript(name: name) }
+        do { dglSource = try await api.dglSource(name: name) }
         catch { dglError = error.localizedDescription }
     }
 
