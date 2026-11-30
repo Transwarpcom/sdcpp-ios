@@ -1,0 +1,14 @@
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+Info.plist
+
+# macOS
+.DS_Store
+
+# 本地配置
+*.local.xcconfig
+secrets.xcconfig
