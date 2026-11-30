@@ -28,6 +28,9 @@ struct ModelsView: View {
                             await state.loadCapabilities()
                         }
                     }
+                    if let url = URL(string: state.baseURL) {
+                        Link("在浏览器里加载模型（最稳）", destination: url)
+                    }
                 }
 
                 Section {

@@ -104,7 +104,7 @@ struct SDAPI {
         let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         let job = (obj["job"] as? [String: Any]) ?? obj
         let status = job["status"] as? String ?? job["state"] as? String ?? "unknown"
-        let progress = (job["progress"] as? Double) ?? ((job["progress"] as? NSNumber)?.doubleValue) ?? 0
+        let progress = (job["progress"] as? NSNumber)?.doubleValue ?? 0
         let stage = job["stage"] as? String ?? job["phase"] as? String
         let message = job["error"] as? String
         let images = Self.imagesFrom(job) ?? []

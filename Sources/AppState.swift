@@ -32,6 +32,9 @@ final class AppState: ObservableObject {
     @Published var sampler: String = "default"
     @Published var scheduler: String = "default"
     @Published var cacheMode: String = "cache-dit"
+    @Published var aspectID: String = "1:1"
+    @Published var megapixelID: String = "1"
+    @Published var outputFormat: String = "png"
 
     // 运行状态
     @Published var isGenerating = false
@@ -58,6 +61,61 @@ final class AppState: ObservableObject {
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             applyParams(dict)
         }
+    }
+
+    /// 由「比例 × 分辨率」推出的长宽，64 对齐
+    var resolvedSize: (Int, Int) {
+        let aspect = Aspect.find(aspectID)
+        if aspect.id == "free" { return (Int(width), Int(height)) }
+        let tier = Megapixel.find(megapixelID)
+        guard let mp = tier.megapixels else {
+            // 模型默认：按 recipe 的默认尺寸
+            if let recipe {
+                return (snap(recipe.defaultWidth), snap(recipe.defaultHeight))
+            }
+            return (snap(1024), snap(1024))
+        }
+        let pixels = mp * 1_000_000
+        let ratio = aspect.w / aspect.h
+        let h = (pixels / ratio).squareRoot()
+        let w = h * ratio
+        return (snap(Int(w.rounded())), snap(Int(h.rounded())))
+    }
+
+    var resolvedSizeText: String {
+        let (w, h) = resolvedSize
+        return "\(w) × \(h)"
+    }
+
+    var pixelCountText: String {
+        let (w, h) = resolvedSize
+        let mp = Double(w * h) / 1_000_000
+        return String(format: "%.2f MP", mp)
+    }
+
+    private func snap(_ value: Int) -> Int {
+        let step = 64
+        let clamped = min(max(value, 256), 2048)
+        return max(step, Int((Double(clamped) / Double(step)).rounded()) * step)
+    }
+
+    /// 比例或分辨率变了以后重算宽高
+    func applyResolvedSize() {
+        let (w, h) = resolvedSize
+        width = Double(w)
+        height = Double(h)
+    }
+
+    func swapOrientation() {
+        let aspect = Aspect.find(aspectID)
+        if let flipped = Aspect.all.first(where: { $0.w == aspect.h && $0.h == aspect.w && $0.id != "free" && $0.id != aspect.id }) {
+            aspectID = flipped.id
+        } else {
+            let tmp = width
+            width = height
+            height = tmp
+        }
+        applyResolvedSize()
     }
 
     var isConfigured: Bool { URL(string: baseURL) != nil && !apiKey.isEmpty }
@@ -104,6 +162,7 @@ final class AppState: ObservableObject {
         width = Double(recipe.defaultWidth)
         height = Double(recipe.defaultHeight)
         sampler = recipe.defaultSampler
+        megapixelID = "model"
     }
 
     // MARK: - 生成
@@ -127,7 +186,7 @@ final class AppState: ObservableObject {
             "height": Int(height),
             "batch_count": Int(batchCount),
             "seed": Int(seed),
-            "output_format": "png",
+            "output_format": outputFormat,
             "sample_params": [
                 "sample_steps": Int(steps),
                 "sample_method": sampler,
@@ -171,7 +230,7 @@ final class AppState: ObservableObject {
         while Date() < deadline {
             try await Task.sleep(nanoseconds: 700_000_000)
             let snapshot = try await api.job(jobID)
-            progress = snapshot.progress
+            progress = snapshot.progress > 1 ? snapshot.progress / 100 : snapshot.progress
             if let stage = snapshot.stage, !stage.isEmpty { stageText = stage }
             if snapshot.isFinished {
                 finish(images: snapshot.images)
@@ -238,7 +297,7 @@ final class AppState: ObservableObject {
     private func appendHistory(_ images: [Data]) {
         var names: [String] = []
         for (index, data) in images.enumerated() {
-            let name = "\(Int(Date().timeIntervalSince1970))-\(index).png"
+            let name = "\(UUID().uuidString)-\(index).\(outputFormat == "jpeg" ? "jpg" : "png")"
             try? data.write(to: historyDir.appendingPathComponent(name))
             names.append(name)
         }
@@ -291,7 +350,8 @@ final class AppState: ObservableObject {
             "width": width, "height": height, "steps": steps,
             "cfg": cfgScale, "seed": seed, "batch": batchCount,
             "sampler": sampler, "scheduler": scheduler,
-            "cache": cacheMode, "recipe": recipeID
+            "cache": cacheMode, "recipe": recipeID,
+            "aspect": aspectID, "mp": megapixelID, "format": outputFormat
         ]
         if let data = try? JSONSerialization.data(withJSONObject: dict) {
             defaults.set(data, forKey: "params")
@@ -311,5 +371,8 @@ final class AppState: ObservableObject {
         scheduler = dict["scheduler"] as? String ?? scheduler
         cacheMode = dict["cache"] as? String ?? cacheMode
         recipeID = dict["recipe"] as? String ?? recipeID
+        aspectID = dict["aspect"] as? String ?? aspectID
+        megapixelID = dict["mp"] as? String ?? megapixelID
+        outputFormat = dict["format"] as? String ?? outputFormat
     }
 }

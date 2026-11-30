@@ -47,7 +47,7 @@ struct HistoryView: View {
     @ViewBuilder
     private func thumbnail(_ item: AppState.HistoryItem) -> some View {
         if let name = item.files.first,
-           let image = UIImage(contentsOfFile: state.imageURL(named: name).path) {
+           let image = Downsample.thumbnail(at: state.imageURL(named: name), maxPixel: 220) {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
@@ -78,6 +78,12 @@ struct HistoryDetail: View {
                                 .resizable()
                                 .scaledToFit()
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .contextMenu {
+                                    Button("保存到相册") { PhotoSaver.save(image) }
+                                    ShareLink(item: state.imageURL(named: name)) {
+                                        Label("分享", systemImage: "square.and.arrow.up")
+                                    }
+                                }
                         }
                     }
                     Text(item.prompt).font(.footnote)
@@ -94,5 +100,22 @@ struct HistoryDetail: View {
                 }
             }
         }
+    }
+}
+
+
+enum Downsample {
+    /// 按目标像素解码缩略图，避免整张大图进内存
+    static func thumbnail(at url: URL, maxPixel: CGFloat) -> UIImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else {
+            return UIImage(contentsOfFile: url.path)
+        }
+        return UIImage(cgImage: cg)
     }
 }
