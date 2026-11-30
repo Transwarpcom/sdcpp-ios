@@ -1,6 +1,7 @@
 import SwiftUI
 import Photos
 import PhotosUI
+import AVKit
 
 struct GenerateView: View {
     @EnvironmentObject private var state: AppState
@@ -180,6 +181,14 @@ struct GenerateView: View {
                     }
                 }
 
+                if let video = state.currentVideo {
+                    Section("视频结果") {
+                        VideoResultView(data: video)
+                            .frame(height: 320)
+                        Button("保存到相册") { VideoSaver.save(data: video) }
+                    }
+                }
+
                 if !state.currentImages.isEmpty {
                     Section("结果") {
                         ForEach(Array(state.currentImages.enumerated()), id: \.offset) { _, data in
@@ -337,5 +346,48 @@ struct LoraPickerView: View {
                 }
             })
         return (enabled, multiplier)
+    }
+}
+
+
+// MARK: - 视频播放与保存
+
+struct VideoResultView: View {
+    let data: Data
+    @State private var url: URL?
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        Group {
+            if let player {
+                VideoPlayer(player: player)
+                    .onAppear { player.play() }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task {
+            guard url == nil else { return }
+            let target = FileManager.default.temporaryDirectory
+                .appendingPathComponent("result-\(UUID().uuidString).webm")
+            try? data.write(to: target)
+            url = target
+            player = AVPlayer(url: target)
+        }
+        .onDisappear { player?.pause() }
+    }
+}
+
+enum VideoSaver {
+    static func save(data: Data) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("save-\(UUID().uuidString).webm")
+        guard (try? data.write(to: url)) != nil else { return }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else { return }
+            PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            }
+        }
     }
 }

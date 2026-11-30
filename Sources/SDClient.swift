@@ -103,6 +103,8 @@ struct JobSnapshot {
     var status: String
     var progress: JobProgress
     var images: [Data]
+    var video: Data?
+    var videoMime: String?
     var errorMessage: String?
 
     var isFinished: Bool { ["completed", "done", "success", "finished"].contains(status.lowercased()) }
@@ -208,7 +210,17 @@ struct SDAPI {
                 elapsedMs: (p["elapsed_ms"] as? NSNumber)?.intValue ?? 0)
         }
         let images = Self.images(in: obj)
+        var video: Data?
+        var mime: String?
+        if let result = obj["result"] as? [String: Any] {
+            let type = (result["mime_type"] as? String) ?? ""
+            if type.hasPrefix("video"), let b64 = result["b64_json"] as? String {
+                video = Self.decodeBase64(b64)
+                mime = type
+            }
+        }
         return JobSnapshot(id: id, status: status, progress: progress, images: images,
+                           video: video, videoMime: mime,
                            errorMessage: obj["error"] as? String)
     }
 
@@ -260,6 +272,8 @@ struct SDAPI {
         if let single = value as? String { return base64(single).map { [$0] } }
         return nil
     }
+
+    static func decodeBase64(_ string: String) -> Data? { base64(string) }
 
     private static func base64(_ string: String) -> Data? {
         var text = string

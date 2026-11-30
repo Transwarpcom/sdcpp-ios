@@ -53,6 +53,7 @@ final class AppState: ObservableObject {
     @Published var stageText: String = ""
     @Published var elapsed: Double = 0
     @Published var currentImages: [Data] = []
+    @Published var currentVideo: Data?
     @Published var lastError: String?
     @Published var activeJobID: String?
 
@@ -188,6 +189,7 @@ final class AppState: ObservableObject {
         isGenerating = true
         lastError = nil
         currentImages = []
+        currentVideo = nil
         progress = 0
         stageText = "提交任务"
         startedAt = Date()
@@ -240,7 +242,11 @@ final class AppState: ObservableObject {
             let text = snapshot.progress.display
             if !text.isEmpty { stageText = text } else if snapshot.isQueued { stageText = "排队中" }
             if snapshot.isFinished {
-                finish(images: snapshot.images)
+                if let video = snapshot.video {
+                    finishVideo(video)
+                } else {
+                    finish(images: snapshot.images)
+                }
                 return
             }
             if snapshot.isFailed {
@@ -249,6 +255,16 @@ final class AppState: ObservableObject {
             }
         }
         fail("等待超时")
+    }
+
+    private func finishVideo(_ data: Data) {
+        stopTimer()
+        isGenerating = false
+        activeJobID = nil
+        progress = 1
+        stageText = "完成"
+        currentVideo = data
+        appendHistory(video: data)
     }
 
     private func finish(images: [Data]) {
@@ -316,6 +332,9 @@ final class AppState: ObservableObject {
         var height: Int
         var seed: Int
         var files: [String]
+        var isVideo: Bool?
+
+        var video: Bool { isVideo == true }
     }
 
     private var historyDir: URL {
@@ -333,7 +352,19 @@ final class AppState: ObservableObject {
             names.append(name)
         }
         let item = HistoryItem(id: UUID(), date: Date(), prompt: prompt, steps: Int(steps),
-                               width: Int(width), height: Int(height), seed: Int(seed), files: names)
+                               width: Int(width), height: Int(height), seed: Int(seed),
+                               files: names, isVideo: false)
+        history.insert(item, at: 0)
+        if history.count > 60 { history = Array(history.prefix(60)) }
+        persistHistory()
+    }
+
+    private func appendHistory(video data: Data) {
+        let name = "\(UUID().uuidString).webm"
+        try? data.write(to: historyDir.appendingPathComponent(name))
+        let item = HistoryItem(id: UUID(), date: Date(), prompt: prompt, steps: Int(steps),
+                               width: Int(width), height: Int(height), seed: Int(seed),
+                               files: [name], isVideo: true)
         history.insert(item, at: 0)
         if history.count > 60 { history = Array(history.prefix(60)) }
         persistHistory()

@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 
 struct HistoryView: View {
     @EnvironmentObject private var state: AppState
@@ -46,7 +47,18 @@ struct HistoryView: View {
 
     @ViewBuilder
     private func thumbnail(_ item: AppState.HistoryItem) -> some View {
-        if let name = item.files.first,
+        if item.video {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.secondary.opacity(0.15))
+                .frame(width: 110, height: 110)
+                .overlay(
+                    VStack(spacing: 4) {
+                        Image(systemName: "film").font(.title2)
+                        Text("\(item.files.count) 段").font(.caption2)
+                    }
+                    .foregroundStyle(.secondary)
+                )
+        } else if let name = item.files.first,
            let image = Downsample.thumbnail(at: state.imageURL(named: name), maxPixel: 220) {
             Image(uiImage: image)
                 .resizable()
@@ -72,6 +84,10 @@ struct HistoryDetail: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if item.video, let name = item.files.first {
+                        HistoryVideoPlayer(url: state.imageURL(named: name))
+                            .frame(height: 300)
+                    }
                     ForEach(item.files, id: \.self) { name in
                         if let image = UIImage(contentsOfFile: state.imageURL(named: name).path) {
                             Image(uiImage: image)
@@ -117,5 +133,23 @@ enum Downsample {
             return UIImage(contentsOfFile: url.path)
         }
         return UIImage(cgImage: cg)
+    }
+}
+
+
+struct HistoryVideoPlayer: View {
+    let url: URL
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        Group {
+            if let player {
+                VideoPlayer(player: player).onAppear { player.play() }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task { if player == nil { player = AVPlayer(url: url) } }
+        .onDisappear { player?.pause() }
     }
 }
