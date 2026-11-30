@@ -1,0 +1,315 @@
+import Foundation
+import SwiftUI
+
+/// 全局状态：配置、模型目录、生成参数、历史记录。
+@MainActor
+final class AppState: ObservableObject {
+    // 配置
+    @Published var baseURL: String { didSet { defaults.set(baseURL, forKey: "baseURL") } }
+    @Published var apiKey: String { didSet { KeychainStore.save(apiKey, account: "apiKey") } }
+
+    // 服务端目录
+    @Published var status: ServerStatus?
+    @Published var recipes: [Recipe] = []
+    @Published var files: [ModelFile] = []
+    @Published var capabilities: [String: Any] = [:]
+    @Published var catalogError: String?
+
+    // 选择
+    @Published var recipeID: String = ""
+    @Published var slotFiles: [String: String] = [:]
+    @Published var useServerModels: Bool = true
+
+    // 生成参数
+    @Published var prompt: String = ""
+    @Published var negativePrompt: String = ""
+    @Published var width: Double = 1024
+    @Published var height: Double = 1024
+    @Published var steps: Double = 16
+    @Published var cfgScale: Double = 1.0
+    @Published var seed: Double = -1
+    @Published var batchCount: Double = 1
+    @Published var sampler: String = "default"
+    @Published var scheduler: String = "default"
+    @Published var cacheMode: String = "cache-dit"
+
+    // 运行状态
+    @Published var isGenerating = false
+    @Published var progress: Double = 0
+    @Published var stageText: String = ""
+    @Published var elapsed: Double = 0
+    @Published var currentImages: [Data] = []
+    @Published var lastError: String?
+    @Published var activeJobID: String?
+
+    // 历史
+    @Published var history: [HistoryItem] = []
+
+    private let defaults = UserDefaults.standard
+    private var timer: Timer?
+    private var startedAt: Date?
+
+    init() {
+        let savedURL = defaults.string(forKey: "baseURL") ?? ""
+        baseURL = ServerConfig.normalize(savedURL)
+        apiKey = KeychainStore.load(account: "apiKey") ?? ""
+        loadHistory()
+        if let data = defaults.data(forKey: "params"),
+           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            applyParams(dict)
+        }
+    }
+
+    var isConfigured: Bool { URL(string: baseURL) != nil && !apiKey.isEmpty }
+    var api: SDAPI { SDAPI(baseURL: baseURL, apiKey: apiKey) }
+    var recipe: Recipe? { recipes.first { $0.id == recipeID } }
+
+    // MARK: - 目录
+
+    func refresh() async {
+        guard isConfigured else { return }
+        catalogError = nil
+        do {
+            let api = self.api
+            async let statusTask = api.status()
+            async let recipesTask = api.recipes()
+            async let filesTask = api.modelFiles()
+            let (s, r, f) = try await (statusTask, recipesTask, filesTask)
+            status = s
+            recipes = r.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            files = f
+            if recipeID.isEmpty, let first = recipes.first(where: { $0.id.contains("flux3") }) ?? recipes.first {
+                recipeID = first.id
+                applyDefaults(from: first)
+            }
+            if let loaded = s.recipeID, !loaded.isEmpty, recipes.contains(where: { $0.id == loaded }) {
+                recipeID = loaded
+            }
+            for (slot, file) in s.slotFiles where slotFiles[slot] == nil {
+                slotFiles[slot] = file
+            }
+        } catch {
+            catalogError = error.localizedDescription
+        }
+    }
+
+    func loadCapabilities() async {
+        guard isConfigured else { return }
+        capabilities = (try? await api.capabilities()) ?? [:]
+    }
+
+    func applyDefaults(from recipe: Recipe) {
+        steps = Double(recipe.defaultSteps)
+        cfgScale = recipe.defaultCFG
+        width = Double(recipe.defaultWidth)
+        height = Double(recipe.defaultHeight)
+        sampler = recipe.defaultSampler
+    }
+
+    // MARK: - 生成
+
+    func generate() async {
+        guard isConfigured else { lastError = SDError.notConfigured.localizedDescription; return }
+        guard !isGenerating else { return }
+        isGenerating = true
+        lastError = nil
+        currentImages = []
+        progress = 0
+        stageText = "提交任务"
+        startedAt = Date()
+        elapsed = 0
+        startTimer()
+
+        var payload: [String: Any] = [
+            "prompt": prompt,
+            "negative_prompt": negativePrompt,
+            "width": Int(width),
+            "height": Int(height),
+            "batch_count": Int(batchCount),
+            "seed": Int(seed),
+            "output_format": "png",
+            "sample_params": [
+                "sample_steps": Int(steps),
+                "sample_method": sampler,
+                "scheduler": scheduler,
+                "guidance": ["txt_cfg": cfgScale]
+            ],
+            "cache": ["mode": cacheMode == "disabled" ? "disabled" : cacheMode,
+                      "option": cacheMode == "cache-dit" ? "threshold=0.25,warmup=4" : ""]
+        ]
+        if !useServerModels, !recipeID.isEmpty {
+            var models: [String: String] = [:]
+            for slot in recipe?.slotIDs ?? [] {
+                if let file = slotFiles[slot], !file.isEmpty { models[slot] = file }
+            }
+            payload["model"] = ["recipe": recipeID, "models": models]
+        }
+
+        do {
+            let outcome = try await api.generate(payload)
+            switch outcome {
+            case let .images(images):
+                finish(images: images)
+            case let .job(id):
+                activeJobID = id
+                stageText = "排队中"
+                try await poll(jobID: id)
+            }
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    func cancel() {
+        guard let id = activeJobID else { return }
+        Task { try? await api.cancel(id) }
+        fail("已请求取消")
+    }
+
+    private func poll(jobID: String) async throws {
+        let deadline = Date().addingTimeInterval(1800)
+        while Date() < deadline {
+            try await Task.sleep(nanoseconds: 700_000_000)
+            let snapshot = try await api.job(jobID)
+            progress = snapshot.progress
+            if let stage = snapshot.stage, !stage.isEmpty { stageText = stage }
+            if snapshot.isFinished {
+                finish(images: snapshot.images)
+                return
+            }
+            if snapshot.isFailed {
+                fail(snapshot.errorMessage ?? "任务失败（\(snapshot.status)）")
+                return
+            }
+        }
+        fail("等待超时")
+    }
+
+    private func finish(images: [Data]) {
+        stopTimer()
+        isGenerating = false
+        activeJobID = nil
+        progress = 1
+        stageText = "完成"
+        currentImages = images
+        if !images.isEmpty { appendHistory(images) }
+    }
+
+    private func fail(_ message: String) {
+        stopTimer()
+        isGenerating = false
+        activeJobID = nil
+        lastError = message
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self, let start = self.startedAt else { return }
+            Task { @MainActor in self.elapsed = Date().timeIntervalSince(start) }
+        }
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    // MARK: - 历史
+
+    struct HistoryItem: Identifiable, Codable {
+        var id: UUID
+        var date: Date
+        var prompt: String
+        var steps: Int
+        var width: Int
+        var height: Int
+        var seed: Int
+        var files: [String]
+    }
+
+    private var historyDir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("History", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func appendHistory(_ images: [Data]) {
+        var names: [String] = []
+        for (index, data) in images.enumerated() {
+            let name = "\(Int(Date().timeIntervalSince1970))-\(index).png"
+            try? data.write(to: historyDir.appendingPathComponent(name))
+            names.append(name)
+        }
+        let item = HistoryItem(id: UUID(), date: Date(), prompt: prompt, steps: Int(steps),
+                               width: Int(width), height: Int(height), seed: Int(seed), files: names)
+        history.insert(item, at: 0)
+        if history.count > 60 { history = Array(history.prefix(60)) }
+        persistHistory()
+    }
+
+    func imageURL(named name: String) -> URL { historyDir.appendingPathComponent(name) }
+
+    func deleteHistory(_ item: HistoryItem) {
+        for name in item.files {
+            try? FileManager.default.removeItem(at: historyDir.appendingPathComponent(name))
+        }
+        history.removeAll { $0.id == item.id }
+        persistHistory()
+    }
+
+    func clearHistory() {
+        for item in history {
+            for name in item.files {
+                try? FileManager.default.removeItem(at: historyDir.appendingPathComponent(name))
+            }
+        }
+        history = []
+        persistHistory()
+    }
+
+    private func persistHistory() {
+        if let data = try? JSONEncoder().encode(history) {
+            defaults.set(data, forKey: "history")
+        }
+        persistParams()
+    }
+
+    private func loadHistory() {
+        if let data = defaults.data(forKey: "history"),
+           let items = try? JSONDecoder().decode([HistoryItem].self, from: data) {
+            history = items
+        }
+    }
+
+    // MARK: - 参数持久化
+
+    func persistParams() {
+        let dict: [String: Any] = [
+            "prompt": prompt, "negative": negativePrompt,
+            "width": width, "height": height, "steps": steps,
+            "cfg": cfgScale, "seed": seed, "batch": batchCount,
+            "sampler": sampler, "scheduler": scheduler,
+            "cache": cacheMode, "recipe": recipeID
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: dict) {
+            defaults.set(data, forKey: "params")
+        }
+    }
+
+    private func applyParams(_ dict: [String: Any]) {
+        prompt = dict["prompt"] as? String ?? prompt
+        negativePrompt = dict["negative"] as? String ?? negativePrompt
+        width = (dict["width"] as? NSNumber)?.doubleValue ?? width
+        height = (dict["height"] as? NSNumber)?.doubleValue ?? height
+        steps = (dict["steps"] as? NSNumber)?.doubleValue ?? steps
+        cfgScale = (dict["cfg"] as? NSNumber)?.doubleValue ?? cfgScale
+        seed = (dict["seed"] as? NSNumber)?.doubleValue ?? seed
+        batchCount = (dict["batch"] as? NSNumber)?.doubleValue ?? batchCount
+        sampler = dict["sampler"] as? String ?? sampler
+        scheduler = dict["scheduler"] as? String ?? scheduler
+        cacheMode = dict["cache"] as? String ?? cacheMode
+        recipeID = dict["recipe"] as? String ?? recipeID
+    }
+}
