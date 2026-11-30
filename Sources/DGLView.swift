@@ -36,14 +36,30 @@ struct DGLView: View {
                                     Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                                 }
                             }
+                            .contextMenu {
+                                Button("复制运行命令") {
+                                    UIPasteboard.general.string = state.dglRunCommand(name)
+                                }
+                            }
                         }
                     }
                 }
 
                 Section {
-                    Text("说明：DGL 运行接口在当前 sd-server 版本上会让进程崩溃，所以这里只做查看。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    if let name = selected {
+                        Button {
+                            UIPasteboard.general.string = state.dglRunCommand(name)
+                        } label: {
+                            Label("复制在电脑上运行的命令", systemImage: "doc.on.doc")
+                        }
+                        Text(state.dglRunCommand(name))
+                            .font(.system(.caption2, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                } header: {
+                    Text("在电脑上跑")
+                } footer: {
+                    Text("服务端的 DGL 运行接口（POST /dgl/jobs）在当前版本会让进程直接崩溃，实测两次。所以手机上只做查看，运行请复制上面的命令到电脑执行。")
                 }
             }
             .navigationTitle("DGL")

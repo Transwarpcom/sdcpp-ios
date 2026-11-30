@@ -300,6 +300,11 @@ final class AppState: ObservableObject {
         catch { dglError = error.localizedDescription }
     }
 
+    /// 生成在电脑上执行该脚本的命令
+    func dglRunCommand(_ name: String) -> String {
+        "cd /d \"D:\\sd.cpp\" && sd-cli.exe -M dgl --script \"dgl\\\(name)\" -o out.png"
+    }
+
     // MARK: - 历史
 
     struct HistoryItem: Identifiable, Codable {
