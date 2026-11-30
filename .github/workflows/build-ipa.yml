@@ -19,7 +19,7 @@ jobs:
 
       - name: Archive (no signing)
         run: |
-          set -o pipefail
+          set -euo pipefail
           xcodebuild archive \
             -project SDCppRemote.xcodeproj \
             -scheme SDCppRemote \
@@ -29,8 +29,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            | xcbeautify || true
+            DEVELOPMENT_TEAM=""
 
       - name: Package Payload into IPA
         run: |
