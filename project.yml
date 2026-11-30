@@ -16,6 +16,7 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+        buildPhase: resources
     info:
       path: Info.plist
       properties:

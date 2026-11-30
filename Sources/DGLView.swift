@@ -46,6 +46,12 @@ struct DGLView: View {
                 }
 
                 Section {
+                    NavigationLink("内置函数速查（image::save / video::save …）") {
+                        DGLBuiltinsView()
+                    }
+                }
+
+                Section {
                     if let name = selected {
                         Button {
                             UIPasteboard.general.string = state.dglRunCommand(name)
@@ -76,6 +82,42 @@ struct DGLView: View {
                     .navigationTitle(selected ?? "脚本")
                     .toolbar { Button("关闭") { selected = nil } }
                 }
+            }
+        }
+    }
+}
+
+
+/// DGL 内置函数目录（构建时打进 Resources/dgl-builtins.md）
+struct DGLBuiltinsView: View {
+    @State private var text = ""
+    @State private var query = ""
+
+    private var lines: [String] {
+        let all = text.split(separator: "\n").map(String.init).filter { $0.hasPrefix("|") }
+        guard !query.isEmpty else { return all }
+        return all.filter { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                TextField("搜索函数名", text: $query)
+            }
+            Section("共 \(lines.count) 条") {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .navigationTitle("DGL 函数")
+        .task {
+            if text.isEmpty,
+               let url = Bundle.main.url(forResource: "dgl-builtins", withExtension: "md"),
+               let content = try? String(contentsOf: url, encoding: .utf8) {
+                text = content
             }
         }
     }
