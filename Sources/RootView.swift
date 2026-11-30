@@ -11,6 +11,8 @@ struct RootView: View {
                 .tabItem { Label("模型", systemImage: "square.stack.3d.up") }
             HistoryView()
                 .tabItem { Label("历史", systemImage: "photo.on.rectangle") }
+            DGLView()
+                .tabItem { Label("DGL", systemImage: "curlybraces") }
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }

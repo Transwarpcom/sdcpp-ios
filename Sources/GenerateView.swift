@@ -1,8 +1,10 @@
 import SwiftUI
 import Photos
+import PhotosUI
 
 struct GenerateView: View {
     @EnvironmentObject private var state: AppState
+    @State private var pickerItem: PhotosPickerItem?
 
     var body: some View {
         NavigationStack {
@@ -23,6 +25,30 @@ struct GenerateView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
+                }
+
+                Section {
+                    PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
+                        Label(state.initImage == nil ? "选择参考图（img2img）" : "换一张参考图",
+                              systemImage: "photo.badge.plus")
+                    }
+                    if let data = state.initImage, let image = UIImage(data: data) {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxHeight: 160)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        HStack {
+                            Text("重绘强度")
+                            Slider(value: $state.strength, in: 0.1...0.95, step: 0.05)
+                            Text(String(format: "%.2f", state.strength)).monospacedDigit()
+                        }
+                        Button("清除参考图", role: .destructive) { state.initImage = nil }
+                    }
+                } header: {
+                    Text("参考图（可留空）")
+                } footer: {
+                    Text("选了参考图就是 img2img：服务端拿它做初始潜变量，强度越低越接近原图。")
                 }
 
                 // MARK: 比例 与 分辨率 分开
@@ -87,6 +113,19 @@ struct GenerateView: View {
                     }
                 }
 
+                Section {
+                    if state.availableLoras.isEmpty {
+                        Text("服务端没有可用 LoRA（或还没读取能力）").font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        NavigationLink("选择 LoRA（\(state.loras.count) 个已选）") {
+                            LoraPickerView()
+                                .environmentObject(state)
+                        }
+                    }
+                } header: {
+                    Text("LoRA")
+                }
+
                 Section("输出") {
                     HStack {
                         Stepper(state.seed < 0 ? "种子 随机" : "种子 \(Int(state.seed))",
@@ -102,6 +141,11 @@ struct GenerateView: View {
                     Picker("格式", selection: $state.outputFormat) {
                         Text("png").tag("png")
                         Text("jpeg").tag("jpeg")
+                    }
+                    Toggle("生成视频（需要视频模型）", isOn: $state.videoMode)
+                    if state.videoMode {
+                        Stepper("帧数 \(Int(state.videoFrames))", value: $state.videoFrames, in: 9...121, step: 4)
+                        Stepper("帧率 \(Int(state.fps))", value: $state.fps, in: 4...30)
                     }
                 }
 
@@ -162,6 +206,14 @@ struct GenerateView: View {
             .onAppear { state.applyResolvedSize() }
             .onChange(of: state.aspectID) { _ in state.applyResolvedSize() }
             .onChange(of: state.megapixelID) { _ in state.applyResolvedSize() }
+            .onChange(of: pickerItem) { item in
+                guard let item else { return }
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        state.initImage = data
+                    }
+                }
+            }
         }
     }
 }
@@ -225,5 +277,65 @@ enum PhotoSaver {
                 PHAssetChangeRequest.creationRequestForAsset(from: image)
             }
         }
+    }
+}
+
+
+struct LoraPickerView: View {
+    @EnvironmentObject private var state: AppState
+    @State private var search = ""
+
+    private var filtered: [String] {
+        search.isEmpty ? state.availableLoras
+                       : state.availableLoras.filter { $0.localizedCaseInsensitiveContains(search) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                TextField("搜索", text: $search)
+            }
+            ForEach(filtered, id: \.self) { path in
+                let binding = bindingFor(path)
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(isOn: binding.enabled) {
+                        Text(path).font(.footnote)
+                    }
+                    if binding.enabled.wrappedValue {
+                        HStack {
+                            Text("权重")
+                            Slider(value: binding.multiplier, in: -2...2, step: 0.05)
+                            Text(String(format: "%.2f", binding.multiplier.wrappedValue)).monospacedDigit()
+                        }
+                        .font(.caption)
+                    }
+                }
+            }
+        }
+        .navigationTitle("LoRA")
+    }
+
+    private func bindingFor(_ path: String) -> (enabled: Binding<Bool>, multiplier: Binding<Double>) {
+        let enabled = Binding<Bool>(
+            get: { state.loras.contains { $0.path == path } },
+            set: { on in
+                if on {
+                    if !state.loras.contains(where: { $0.path == path }) {
+                        state.loras.append(LoraRef(path: path))
+                    }
+                } else {
+                    state.loras.removeAll { $0.path == path }
+                }
+                state.persistParams()
+            })
+        let multiplier = Binding<Double>(
+            get: { state.loras.first { $0.path == path }?.multiplier ?? 1 },
+            set: { value in
+                if let index = state.loras.firstIndex(where: { $0.path == path }) {
+                    state.loras[index].multiplier = value
+                    state.persistParams()
+                }
+            })
+        return (enabled, multiplier)
     }
 }

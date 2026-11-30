@@ -35,6 +35,17 @@ final class AppState: ObservableObject {
     @Published var aspectID: String = "1:1"
     @Published var megapixelID: String = "1"
     @Published var outputFormat: String = "png"
+    @Published var initImage: Data?           // img2img 的参考图
+    @Published var strength: Double = 0.75
+    @Published var loras: [LoraRef] = []      // 选中的 LoRA 与权重
+    @Published var availableLoras: [String] = []
+    @Published var videoMode: Bool = false
+    @Published var videoFrames: Double = 33
+    @Published var fps: Double = 16
+    @Published var dglDirectory: String = "dgl"
+    @Published var dglScripts: [String] = []
+    @Published var dglSource: String = ""
+    @Published var dglError: String?
 
     // 运行状态
     @Published var isGenerating = false
@@ -153,7 +164,11 @@ final class AppState: ObservableObject {
 
     func loadCapabilities() async {
         guard isConfigured else { return }
-        capabilities = (try? await api.capabilities()) ?? [:]
+        let caps = (try? await api.capabilities()) ?? [:]
+        capabilities = caps
+        if let raw = caps["loras"] as? [[String: Any]] {
+            availableLoras = raw.compactMap { ($0["path"] as? String) ?? ($0["name"] as? String) }
+        }
     }
 
     func applyDefaults(from recipe: Recipe) {
@@ -179,41 +194,32 @@ final class AppState: ObservableObject {
         elapsed = 0
         startTimer()
 
-        var payload: [String: Any] = [
-            "prompt": prompt,
-            "negative_prompt": negativePrompt,
-            "width": Int(width),
-            "height": Int(height),
-            "batch_count": Int(batchCount),
-            "seed": Int(seed),
-            "output_format": outputFormat,
-            "sample_params": [
-                "sample_steps": Int(steps),
-                "sample_method": sampler,
-                "scheduler": scheduler,
-                "guidance": ["txt_cfg": cfgScale]
-            ],
-            "cache": ["mode": cacheMode == "disabled" ? "disabled" : cacheMode,
-                      "option": cacheMode == "cache-dit" ? "threshold=0.25,warmup=4" : ""]
-        ]
-        if !useServerModels, !recipeID.isEmpty {
-            var models: [String: String] = [:]
-            for slot in recipe?.slotIDs ?? [] {
-                if let file = slotFiles[slot], !file.isEmpty { models[slot] = file }
-            }
-            payload["model"] = ["recipe": recipeID, "models": models]
+        var request = GenRequest(prompt: prompt)
+        request.negativePrompt = negativePrompt
+        request.width = Int(width)
+        request.height = Int(height)
+        request.steps = Int(steps)
+        request.cfg = cfgScale
+        request.seed = Int(seed)
+        request.batchCount = Int(batchCount)
+        request.sampler = sampler
+        request.scheduler = scheduler
+        request.cacheMode = cacheMode
+        request.outputFormat = outputFormat
+        request.loras = loras
+        request.strength = strength
+        request.video = videoMode
+        request.videoFrames = Int(videoFrames)
+        request.fps = Int(fps)
+        if let initImage, !videoMode {
+            request.initImageDataURL = "data:image/png;base64," + initImage.base64EncodedString()
         }
 
         do {
-            let outcome = try await api.generate(payload)
-            switch outcome {
-            case let .images(images):
-                finish(images: images)
-            case let .job(id):
-                activeJobID = id
-                stageText = "排队中"
-                try await poll(jobID: id)
-            }
+            let accepted = try await api.submit(request)
+            activeJobID = accepted.id
+            stageText = "排队中"
+            try await poll(jobID: accepted.id)
         } catch {
             fail(error.localizedDescription)
         }
@@ -228,10 +234,11 @@ final class AppState: ObservableObject {
     private func poll(jobID: String) async throws {
         let deadline = Date().addingTimeInterval(1800)
         while Date() < deadline {
-            try await Task.sleep(nanoseconds: 700_000_000)
+            try await Task.sleep(nanoseconds: 800_000_000)
             let snapshot = try await api.job(jobID)
-            progress = snapshot.progress > 1 ? snapshot.progress / 100 : snapshot.progress
-            if let stage = snapshot.stage, !stage.isEmpty { stageText = stage }
+            progress = snapshot.progress.fraction
+            let text = snapshot.progress.display
+            if !text.isEmpty { stageText = text } else if snapshot.isQueued { stageText = "排队中" }
             if snapshot.isFinished {
                 finish(images: snapshot.images)
                 return
@@ -272,6 +279,25 @@ final class AppState: ObservableObject {
     private func stopTimer() {
         timer?.invalidate()
         timer = nil
+    }
+
+    // MARK: - DGL（只读：这个 build 运行脚本会让服务端崩溃）
+
+    func loadDGL() async {
+        guard isConfigured else { return }
+        dglError = nil
+        do {
+            let (dir, scripts) = try await api.dglScripts()
+            dglDirectory = dir
+            dglScripts = scripts
+        } catch {
+            dglError = error.localizedDescription
+        }
+    }
+
+    func loadDGLSource(_ name: String) async {
+        do { dglSource = try await api.dglScript(name: name) }
+        catch { dglError = error.localizedDescription }
     }
 
     // MARK: - 历史
@@ -351,7 +377,10 @@ final class AppState: ObservableObject {
             "cfg": cfgScale, "seed": seed, "batch": batchCount,
             "sampler": sampler, "scheduler": scheduler,
             "cache": cacheMode, "recipe": recipeID,
-            "aspect": aspectID, "mp": megapixelID, "format": outputFormat
+            "aspect": aspectID, "mp": megapixelID, "format": outputFormat,
+            "strength": strength, "video": videoMode, "frames": videoFrames, "fps": fps,
+            "loras": loras.map { ["path": $0.path, "multiplier": $0.multiplier,
+                                  "is_high_noise": $0.isHighNoise] }
         ]
         if let data = try? JSONSerialization.data(withJSONObject: dict) {
             defaults.set(data, forKey: "params")
@@ -374,5 +403,17 @@ final class AppState: ObservableObject {
         aspectID = dict["aspect"] as? String ?? aspectID
         megapixelID = dict["mp"] as? String ?? megapixelID
         outputFormat = dict["format"] as? String ?? outputFormat
+        strength = (dict["strength"] as? NSNumber)?.doubleValue ?? strength
+        videoMode = dict["video"] as? Bool ?? videoMode
+        videoFrames = (dict["frames"] as? NSNumber)?.doubleValue ?? videoFrames
+        fps = (dict["fps"] as? NSNumber)?.doubleValue ?? fps
+        if let raw = dict["loras"] as? [[String: Any]] {
+            loras = raw.compactMap { item in
+                guard let path = item["path"] as? String else { return nil }
+                return LoraRef(path: path,
+                               multiplier: (item["multiplier"] as? NSNumber)?.doubleValue ?? 1,
+                               isHighNoise: item["is_high_noise"] as? Bool ?? false)
+            }
+        }
     }
 }
